@@ -60,18 +60,25 @@ Observation and Action
    * - Observation
      - ``view_env_state`` returns controller health, 21-axis joint and gripper readings, fused 6D cube pose in ``base_link``, the 54-sticker ``URFDLB`` state and 1-step forward table, the 2x3 unfolded sticker net (``cube_net.png``), and the 2x2 multi-camera 6D overlay (``vision_hud.png``).
    * - Action
-     - ``compile_moves`` previews the 96-state DP plan and handoff count without motion; ``apply_moves`` compiles and executes Singmaster sequences using ``reorient_y``, ``switch_holder``, ``twist_top``, and ``twist_side`` primitives with visual slip recentering. Acquisition, inspection, and recovery tools: ``move_to_start``, ``handoff_cube``, ``pickup_cube``, ``recenter_cube``, ``normalize_posture``, ``observe``, ``diagnose_robot``, and ``recover_robot``.
+     - Use ``compile_moves`` to preview a turn sequence and handoff count without moving the arms. Use ``apply_moves`` to execute the sequence.
    * - Reward / success
-     - Cube-solving tasks succeed only when the environment reports ``terminated=true`` (cube acquired and all six faces uniform in color). Calling ``finish`` never overrides ``terminated``.
+     - The environment sets ``terminated=true`` when the robot holds the cube and each face has one color in the tracked state. RPent updates this state from the scramble and executed turns. Check the physical cube separately. Calling ``finish`` never overrides ``terminated``.
    * - Task prompt
      - Supplied automatically from the selected ``--task``, ``--scramble-steps``, and ``--seed``.
 
 Installation and Resources
 --------------------------
 
-Set up the R2 control host (or run RPent remotely and attach over ``--env-endpoint``):
+For a planning host or a ``--dummy`` run, install the R2 component from the RPent checkout. You can use Python 3.12 without ROS 2.
 
-1. Install the ``robot-r2`` planner environment (on the R2 robot host, pin Python 3.10 to match ROS 2 Humble and run ``setup_r2_host.sh`` so ``/opt/py310`` in ``PYTHONPATH`` does not shadow the virtualenv; remote planner hosts using ``--env-endpoint`` can omit both):
+.. code-block:: bash
+
+   ./rpent-install.sh install robot-r2 --python 3.12 --venv .venv-r2
+   source .venv-r2/bin/activate
+
+For the onboard control host, follow these steps.
+
+1. On the R2 host, use Python 3.10 for ROS 2 Humble. Run ``setup_r2_host.sh`` to keep the virtual environment first on the Python search path.
 
    .. code-block:: bash
 
@@ -102,11 +109,17 @@ Use ``robots/r2/run_r2_cube.sh`` to verify drive power, the 21 EtherCAT body axe
    # Read-only health, run mode, and joint check
    bash robots/r2/run_r2_cube.sh --stage recover --status-only
 
+.. code-block:: bash
+
    # Energize drives, clear faults, wait for FAULT (state != 4) to clear, and enable 21 body axes
    bash robots/r2/run_r2_cube.sh --stage recover
 
+.. code-block:: bash
+
    # Read-only dual-arm FK vs controller TCP table
    bash robots/r2/run_r2_cube.sh --stage check
+
+.. code-block:: bash
 
    # Static 5-frame multi-camera FoundationPose precision check (zero arm motion)
    bash robots/r2/run_r2_cube.sh --stage vision_static --vision-samples 5 --save-video
@@ -130,7 +143,7 @@ Configure your planner credentials (see :doc:`../guides/configure_planner`), the
      --pose-source foundationpose \
      --planner api --model openai-chat:deepseek-v4.1-flash
 
-To test the planner and 96-state DP compiler offline without R2 hardware or ROS 2, pass ``--dummy``:
+Use ``--dummy`` to test the planner and move compiler without R2 hardware or ROS 2. Run the command in an interactive terminal. The planner still needs its own credentials.
 
 .. code-block:: bash
 
@@ -144,10 +157,10 @@ Key flags you can adjust:
 - ``--scramble-steps`` / ``--scramble-moves`` / ``--no-scramble``: set random scramble depth, an explicit Singmaster sequence, or declare the physical cube already scrambled.
 - ``--pose-source``: ``foundationpose`` (default 3-camera RGB-D 6D tracking) or ``encoder`` (full-body kinematic fallback).
 - ``--unlock``: energize drives, clear recoverable faults, and enable all 21 body EtherCAT axes before connecting.
-- ``--no-prompt``: skip the interactive ``Enter`` confirmation before closing the holding gripper during ``handoff_and_solve``.
+- ``--no-prompt`` skips operator confirmation for ``handoff_and_solve``. By default, the tool requests gripper closure only after the operator confirms the handoff.
 - ``--env-endpoint``: attach to an external R2 environment server started with ``bash robots/r2/run_r2_env_server.sh --port 8120`` instead of spawning one per run.
 
-Append ``--policy-mode code`` for sandboxed Python :doc:`Code as Policy <../guides/code_as_policy>` execution, or ``--dashboard`` for browser-based monitoring and manual primitive control (see :doc:`../guides/dashboard`).
+Use ``--policy-mode code`` for sandboxed Python :doc:`Code as Policy <../guides/code_as_policy>` execution. The R2 CLI requires a terminal even in dummy mode and does not support ``--dashboard`` or ``--tui``.
 
 View Results
 ------------
@@ -169,14 +182,20 @@ To run standalone handoff, single-primitive benchmarks, tabletop pickup, or an e
    # Move dual arms to start pose -> operator places cube -> clamp with left gripper and register 6D pose
    bash robots/r2/run_r2_cube.sh --stage handoff --save-video
 
+.. code-block:: bash
+
    # Closed-loop primitive evaluations while holding the cube
    bash robots/r2/run_r2_cube.sh --stage twist_top --already-holding --roundtrip --trials 3 --save-video
    bash robots/r2/run_r2_cube.sh --stage twist_side --already-holding --roundtrip --trials 3 --save-video
    bash robots/r2/run_r2_cube.sh --stage switch_holder --already-holding --roundtrip --save-video
    bash robots/r2/run_r2_cube.sh --stage reorient_y --already-holding --save-video
 
+.. code-block:: bash
+
    # Four-stage autonomous tabletop pickup
    bash robots/r2/run_r2_cube.sh --stage pickup --table-height 0.90 --save-video
+
+.. code-block:: bash
 
    # Standalone end-to-end scramble and closed-loop solve
    bash robots/r2/run_r2_cube.sh --unlock --stage solve --already-holding --scramble-steps 4 --seed 42 --save-video

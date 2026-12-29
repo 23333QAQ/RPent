@@ -26,7 +26,8 @@ from pydantic import Field
 
 from robots.r2.contracts import R2_CAMERA_NAMES
 from rpent.session import EnvState, StepRecord
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult, tool, tool_error
+from rpent.tools.observation import recorded_image
 
 if TYPE_CHECKING:
     from robots.r2.env_client import R2EnvClient
@@ -142,14 +143,20 @@ def view_env_state(
             "elapsed_s": record.elapsed_s,
         },
     }
-    images: list[bytes] = []
-    for name in ("cube_net.png", "vision_hud.png", "head_rgb.png"):
-        if name in record.artifacts:
-            try:
-                images.append(state.load_bytes(name, step=record.step_idx))
-            except FileNotFoundError:
-                pass
-    return ToolResult(data=result, images=images)
+    images = []
+    for camera, name in (
+        ("cube_net", "cube_net.png"),
+        ("vision_hud", "vision_hud.png"),
+        ("head", "head_rgb.png"),
+    ):
+        if name not in record.artifacts:
+            continue
+        try:
+            raw = state.load_bytes(name, step=record.step_idx)
+        except FileNotFoundError:
+            continue
+        images.append(recorded_image(raw, record, camera, name))
+    return ToolResult.from_images(result, images)
 
 
 def _wait_for_operator_enter(prompt: str, check_cancelled: Callable[[], None]) -> bool:
@@ -161,8 +168,7 @@ def _wait_for_operator_enter(prompt: str, check_cancelled: Callable[[], None]) -
         check_cancelled()
         readable, _, _ = select.select([sys.stdin], [], [], 0.1)
         if readable:
-            sys.stdin.readline()
-            return True
+            return sys.stdin.readline().endswith("\n")
 
 
 class R2Primitives:
@@ -275,11 +281,16 @@ class R2Primitives:
                 prompted = bool(self._confirm_handoff(prompt_msg))
             else:
                 prompted = _wait_for_operator_enter(prompt_msg, self._check_cancelled)
-            if prompted:
-                print(
-                    "[HANDOFF] 正在闭合左臂夹爪（夹紧后请松手撤回双手，2.5 秒后开始视觉定位）...",
-                    flush=True,
+            if not prompted:
+                return tool_error(
+                    "handoff_not_confirmed",
+                    "Operator confirmation required. Gripper closure was not requested.",
                 )
+            self._check_cancelled()
+            print(
+                "[HANDOFF] 正在闭合左臂夹爪（夹紧后请松手撤回双手，2.5 秒后开始视觉定位）...",
+                flush=True,
+            )
 
         settle_s = 2.5 if prompted else 0.0
         return ToolResult(

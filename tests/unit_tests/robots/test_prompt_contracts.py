@@ -73,6 +73,8 @@ _BASE_VARS: dict[str, object] = {
     "reference_tag": "demo_s0",
     "split": "target50",
     "seed": 0,
+    "scramble_steps": 4,
+    "pose_source": "dummy",
     "recipe_tag": "demo_s0",
     "max_episode_steps": 500,
     "output_dir": "/tmp/rpent-test-output",

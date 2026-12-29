@@ -223,7 +223,6 @@ def test_r2_http_rpc_loopback_and_finalize_run(tmp_path: Path) -> None:
 def test_r2_toolkit_enforces_native_terminated_and_exports_recipe(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("pydantic_ai")
     service = R2CubeService(
         task="solve_held",
         seed=5,
@@ -276,6 +275,9 @@ def test_r2_toolkit_enforces_native_terminated_and_exports_recipe(
                 view0 = toolkit.execute_tool("view_env_state", {})
                 assert view0.data["terminated"] is False
                 assert "cube_net.png" in view0.data["artifacts"]
+                assert view0.image_metadata[0].artifact == "cube_net.png"
+                assert view0.image_metadata[0].step == view0.data["step"]
+                assert all(meta.has_label for meta in view0.image_metadata)
 
                 refused = toolkit.execute_tool(
                     "finish", {"status": "success", "summary": "premature"}
@@ -305,7 +307,6 @@ def test_r2_toolkit_enforces_native_terminated_and_exports_recipe(
 def test_handoff_waits_for_enter_before_closing_left_gripper_and_keeps_canonical_centers() -> (
     None
 ):
-    pytest.importorskip("pydantic_ai")
     from robots.r2.cube import R2CubeReal, R2CubeRealConfig
     from robots.r2.env_server import DummyR2Connection
     from robots.r2.tools import R2Primitives
@@ -381,3 +382,41 @@ def test_handoff_waits_for_enter_before_closing_left_gripper_and_keeps_canonical
             assert solved_res["terminated"] is True
         finally:
             rpc.close()
+
+
+@pytest.mark.parametrize("source", ["no_tty", "eof", "declined"])
+def test_real_handoff_requires_confirmation(
+    source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robots.r2.tools import R2Primitives
+
+    env = Mock(spec=R2EnvClient)
+    env.server_meta = {"dummy": False}
+    stream = Mock()
+    stream.isatty.return_value = source != "no_tty"
+    stream.readline.return_value = ""
+    monkeypatch.setattr("sys.stdin", stream)
+    monkeypatch.setattr("robots.r2.tools.select.select", lambda *_: ([stream], [], []))
+    primitives = R2Primitives(
+        env=env,
+        check_cancelled=lambda: None,
+        confirm_handoff=(lambda _: False) if source == "declined" else None,
+    )
+    result = primitives.handoff_cube()
+    assert result.data["error"]["code"] == "handoff_not_confirmed"
+    env.handoff_cube.assert_not_called()
+
+
+def test_cancellation_during_handoff_confirmation_prevents_grip() -> None:
+    from robots.r2.tools import R2Primitives
+    from rpent.tools.toolkit import ToolCancelled
+
+    env = Mock(spec=R2EnvClient)
+    env.server_meta = {"dummy": False}
+    check = Mock(side_effect=[None, ToolCancelled()])
+    primitives = R2Primitives(
+        env=env, check_cancelled=check, confirm_handoff=lambda _: True
+    )
+    with pytest.raises(ToolCancelled):
+        primitives.handoff_cube()
+    env.handoff_cube.assert_not_called()

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -120,8 +119,7 @@ class R2Toolkit(Toolkit):
             self.add_tool(self._reset_episode)
         finish = self._tools["finish"]
         self.add_tool(
-            replace(
-                finish.with_handler(partial(self._guarded_finish, finish)),
+            finish.with_handler(partial(self._guarded_finish, finish)).wrap(
                 description=(
                     "End the R2 task with its verified outcome. "
                     "Claiming status='success' on cube-solving tasks requires "
@@ -229,14 +227,12 @@ class R2Toolkit(Toolkit):
 
     def cancel_active_and_wait(self) -> None:
         """Cancel active tool operations and signal immediate joint hold on R2."""
-        with self._scheduler.condition:
-            calls = self._scheduler.cancel()
-            active = bool(self._scheduler.active)
+        outcome = self._scheduler.cancel_guarded()
         try:
-            if active:
+            if outcome.had_active:
                 self._primitives.env.request_stop()
         finally:
-            self._scheduler.wait(calls)
+            self._scheduler.wait(outcome.calls)
 
     def close(self) -> None:
         """Stop active motions and save accumulated 2x2 HUD video frames."""
