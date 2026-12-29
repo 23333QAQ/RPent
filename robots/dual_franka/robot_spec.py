@@ -31,7 +31,12 @@ from robots.dual_franka.prompt_bundle import (
     user_prompt,
 )
 from robots.dual_franka.runtime_config import DEFAULT_CONFIG
-from robots.dual_franka.tasks import DUAL_FRANKA_TASKS, get_dual_franka_task
+from robots.dual_franka.tasks import (
+    CUBE_MOVES,
+    CUBE_TASK_ID,
+    DUAL_FRANKA_TASKS,
+    get_dual_franka_task,
+)
 from robots.franka.runtime_config import (
     set_robot_config_path,
     validate_calibration_sources,
@@ -75,7 +80,9 @@ DUAL_FRANKA_DASHBOARD_SPEC: DashboardSpec = {
                 "name": "task_id",
                 "kind": "integer",
                 "minimum": 0,
-                "suggestions": tuple(str(key) for key in sorted(DUAL_FRANKA_TASKS)),
+                "suggestions": tuple(
+                    str(key) for key in sorted(DUAL_FRANKA_TASKS) if key != CUBE_TASK_ID
+                ),
             },
         ),
         "display": "Dual Franka task {task_id}",
@@ -148,6 +155,16 @@ def get_toolkit(
     operator_input: Callable[[str, Callable[[], None]], str | None] | None = None,
 ):
     """Return the dual-Franka toolkit."""
+    if config.task_desc.get("task_id") == CUBE_TASK_ID:
+        from robots.dual_franka.cube_toolkit import CubeToolkit
+
+        return CubeToolkit(
+            run=runtime_kwargs["cube"],
+            dashboard_events=dashboard_events,
+            output_dir=state_output_dir or config.output_dir,
+            operator_input=operator_input,
+        )
+
     from robots.dual_franka.toolkit import DualFrankaToolkit
 
     explore = mode == "exploration"
@@ -203,8 +220,34 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
         "--task-id",
         type=int,
         default=None if use_dashboard else 0,
-        choices=sorted(DUAL_FRANKA_TASKS),
+        choices=[
+            key
+            for key in sorted(DUAL_FRANKA_TASKS)
+            if not use_dashboard or key != CUBE_TASK_ID
+        ],
     )
+    if not use_dashboard:
+        group = parser.add_argument_group("Cube turn (task 528 only)")
+        group.add_argument(
+            "--cube-mode",
+            choices=("offline", "preview", "execute"),
+            help="Default: offline. Preview reads feedback. Execute requires operator confirmation.",
+        )
+        group.add_argument(
+            "--cube-move", choices=CUBE_MOVES, help="Right-hand turn (default: U)."
+        )
+        group.add_argument(
+            "--cube-center-m",
+            nargs=3,
+            type=float,
+            metavar=("X", "Y", "Z"),
+            help="Measured cube centre in right_base metres.",
+        )
+        group.add_argument(
+            "--cube-edge-m",
+            type=float,
+            help="Cube side length in metres (default: 0.055).",
+        )
     parser.add_argument(
         "--auto-merge-memory",
         action=argparse.BooleanOptionalAction,
@@ -226,7 +269,20 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
 
 
 def _parse_config(args: argparse.Namespace) -> RunConfig:
-    am = select_optional_am(args, "dual_franka")
+    cube = args.task_id == CUBE_TASK_ID
+    if cube:
+        from robots.dual_franka.cube import CubeRun
+
+        run = CubeRun.from_args(args)
+        args.memory_profile = "local"
+        am = None
+    else:
+        if any(
+            key.startswith("cube_") and value is not None
+            for key, value in vars(args).items()
+        ):
+            raise ValueError("--cube-* options require --task-id 528")
+        am = select_optional_am(args, "dual_franka")
     if args.task_id is None:
         raise ValueError("--task-id is required")
     task = get_dual_franka_task(args.task_id)
@@ -234,11 +290,12 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
         raise ValueError(
             f"--no-am cannot be used with task {args.task_id} ({task.name})"
         )
-    set_robot_config_path(args.robot_config or DEFAULT_CONFIG)
-    validate_calibration_sources()
-    from robots.franka.flash.replay import prepare
+    if not cube:
+        set_robot_config_path(args.robot_config or DEFAULT_CONFIG)
+        validate_calibration_sources()
+        from robots.franka.flash.replay import prepare
 
-    args._flash_options = prepare(args, "dual_franka")
+        args._flash_options = prepare(args, "dual_franka")
     recipe_tag = _task_recipe_tag(args.task_id)
     explore = args.explore
     timestamp = datetime.now().strftime("%Y%m%d-%H:%M:%S")
@@ -257,7 +314,9 @@ def _parse_config(args: argparse.Namespace) -> RunConfig:
     return RunConfig(
         recipe_tag=recipe_tag,
         output_dir=output_dir,
+        use_memory=not cube,
         prompt_vars={
+            **(run.prompt_vars() if cube else {}),
             "task_id": args.task_id,
             "task_name": task.name,
             "vla_enabled": am is not None and task.vla_instruction is not None,
@@ -439,6 +498,11 @@ def _init_runtime(
     to attach, or leave it unset to spawn a local subprocess. Manual calls can
     supply descriptions directly instead of selecting a registered task.
     """
+    if task_description is None and args.task_id == CUBE_TASK_ID:
+        from robots.dual_franka.cube import CubeRun
+
+        return [], {"cube": CubeRun.from_args(args)}
+
     select_optional_am(args, "dual_franka")
     from components.models.openpi.client import Pi05VLAClient
     from components.models.sam3.client import Sam3Client

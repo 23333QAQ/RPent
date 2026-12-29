@@ -51,6 +51,34 @@ class DualFrankaEnvClient(FrankaEnvClient):
         self._remember_states(observation["states"])
         return observation
 
+    def get_native_state(self, arm: str, pad: list[float]) -> dict[str, Any]:
+        """Read the measured flange transform and joint velocities from V2."""
+        return self._client.call(
+            "env.get_native_state",
+            kwargs={"arm": arm, "pad": pad},
+            timeout_s=self._TIMEOUT_S["default"],
+        )
+
+    def move_pose(
+        self,
+        arm: str,
+        target_pose_xyzw: list[float],
+        *,
+        pos_tolerance_m: float,
+        rot_tolerance_rad: float,
+    ) -> dict[str, Any]:
+        """Send one absolute EE target in right_base to a native-pose-v2 server."""
+        return self._client.call(
+            "env.move_pose",
+            kwargs={
+                "arm": arm,
+                "target_pose_xyzw": target_pose_xyzw,
+                "pos_tolerance_m": pos_tolerance_m,
+                "rot_tolerance_rad": rot_tolerance_rad,
+            },
+            timeout_s=_MOTION_TIMEOUT_S,
+        )
+
     def move_delta(
         self, arm: str, delta_xyz: np.ndarray | list[float]
     ) -> dict[str, Any]:

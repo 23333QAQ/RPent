@@ -266,6 +266,9 @@ You can omit the VLA checkpoint settings and ``--no-am``.
    * - 2
      - Dirty/clean sorting of bowls, plates, and two cups; no utensils
      - Optional
+   * - 528
+     - Turn one layer of a Rubik's Cube by 90°
+     - Unused
 
 .. note::
 
@@ -285,6 +288,42 @@ For tasks ``1`` and ``2``, RPent starts a local VLA service by default.
 Use ``--am-endpoint`` to connect to an existing service. Both tasks offer
 ``vla_right_grasp``, ``vla_handoff`` and ``vla_left_place`` with VLA enabled.
 Task ``2`` also supports direct control.
+
+Plan a Cube Turn
+~~~~~~~~~~~~~~~~
+
+Task ``528`` plans one quarter turn per run and defaults to offline mode.
+Print a synthetic trajectory as JSON without a planner, API key or robot connection.
+
+.. code-block:: bash
+
+   python -m robots.dual_franka.cube --move U
+
+For a :doc:`configured planner <../guides/configure_planner>`, append your planner and model options to
+``rpent --robot dual_franka --task-id 528 --cube-mode offline --cube-move U``.
+
+Use ``--move`` with the standalone command and ``--cube-move`` with ``rpent``.
+Choose ``U`` (top, +Z) or ``R`` (right, −Y) for a clockwise turn viewed from outside the face.
+Use ``"U'"`` or ``"R'"`` to reverse the turn. The default cube edge length is 0.055 m.
+
+Both ``--cube-mode preview`` and ``--cube-mode execute`` require an existing ``native-pose-v2``
+dual FR3 service with Robotiq 2F-85 feedback. Set ``--env-endpoint`` to its local HTTP address
+(127.0.0.1 or localhost) and ``--robot-config`` to the deployed rig file.
+Pass the measured cube center in ``right_base`` coordinates with ``--cube-center-m X Y Z``
+and the edge length with ``--cube-edge-m``. Use meters for both.
+
+Before preview or execution, orient the front face toward −X. Position the left gripper from +Y
+to hold the lower left part of the cube. Grip the selected layer with the right hand from +Z for U
+or −Y for R. Both horizontal grasps close along X.
+
+Preview checks the flange-to-tool transforms, joint velocities and grip feedback before planning.
+It sends no motion commands. During execution the left controller actively holds its pose.
+
+.. warning::
+
+   Check calibration, limits and clearance along the entire path. The task does not detect collisions,
+   reset the robot, grasp or regrasp the cube, or solve it. The operator must confirm locally before
+   motion and judge the result afterward.
 
 .. _dual-franka-vla:
 

@@ -9,4 +9,4 @@ requires = ["robot-franka", "model-sam3"]
 imports = ["robot-franka"]
 env_conflicts = ["robot-libero", "robot-robocasa", "robot-robotwin", "robot-robodojo"]
 
-dependencies = []
+dependencies = ["scipy>=1.10"]

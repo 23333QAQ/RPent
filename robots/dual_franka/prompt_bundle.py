@@ -28,6 +28,16 @@ from rpent.prompt.utils import Numbered, PromptNode
 def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the dual-Franka system prompt."""
     values = variables or {}
+    if "cube_move" in values:
+        return {
+            "ROLE": "Run one preselected cube turn. Never change the grip or reset the arms.",
+            "WORKFLOW": (
+                "Read view_env_state and check the selected move with compile_moves. "
+                "Call {{cube_tool}} once. Offline uses synthetic poses. Preview plans from feedback. "
+                "Only execute can move the right arm, after the operator approves. "
+                "On any error stop and finish with failure. Never retry or infer a solved cube."
+            ),
+        }
     gates = None
     if values.get("vla_enabled"):
         rules = system_parts.VLA_GATES
@@ -48,6 +58,8 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
 
 def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Return operating guidance for Python cells."""
+    if "cube_move" in (variables or {}):
+        return system_prompt(variables)
     return code_parts.system_prompt(
         action_model=bool((variables or {}).get("vla_enabled"))
     )
@@ -55,6 +67,10 @@ def code_system_prompt(variables: Mapping[str, object] | None = None) -> PromptN
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     """Assemble the task-specific initial user prompt."""
+    if "cube_move" in (variables or {}):
+        return {
+            "TASK": "Use {{cube_mode}} mode for {{cube_move}}. {{success_criteria}}"
+        }
     if (variables or {}).get("policy_mode") == "code":
         return {"TASK": user_parts.TASK, "TASK CONSTRAINTS": user_parts.CONSTRAINTS}
     node: dict[str, object] = {

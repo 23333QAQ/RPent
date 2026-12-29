@@ -31,7 +31,16 @@ OPERATOR_FINISH_CONSTRAINT = (
 )
 
 
+CUBE_TASK_ID = 528
+CUBE_MOVES = ("U", "U'", "R", "R'")
+
 DUAL_FRANKA_TASKS = {
+    CUBE_TASK_ID: FrankaTask(
+        name="cube_turn",
+        instruction="Plan or perform one selected quarter turn of a pre-gripped cube.",
+        success_criteria="A valid plan in offline or preview mode, or an operator-verified turn in execute mode.",
+        constraints=("Keep the left hand fixed. Never retry an interrupted turn.",),
+    ),
     0: FrankaTask(
         name="primitive_smoke_test",
         instruction=(
