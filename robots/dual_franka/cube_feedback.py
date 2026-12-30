@@ -23,6 +23,7 @@ from numbers import Real
 
 import numpy as np
 
+from robots.dual_franka.cube_hold import LeftHoldReference
 from rpent.spatial.transforms import invert_transform, pose_to_se3, se3_to_pose
 
 _STROKE_M = 0.085
@@ -93,6 +94,15 @@ def _ee_from_pad(width_m: float) -> np.ndarray:
     return invert_transform(_FLANGE_TO_EE) @ flange_from_pad
 
 
+def ee_to_pad(ee_pose: Sequence[float] | np.ndarray, width_m: float) -> np.ndarray:
+    """Return the pad frame in right_base at the measured jaw opening."""
+    if not 0 <= width_m <= _STROKE_M:
+        raise ValueError(f"Invalid Robotiq width {width_m} m")
+    return se3_to_pose(
+        _pose_matrix(ee_pose, "tcp_pose") @ _ee_from_pad(width_m), quat_order="xyzw"
+    )
+
+
 def pad_to_ee(pad_pose: Sequence[float] | np.ndarray, width_m: float) -> list[float]:
     """Convert a pad midpoint target to an absolute move_pose target.
 
@@ -131,7 +141,9 @@ def _check_controller(record: dict[str, object], name: str) -> None:
         raise ValueError(f"Expected successful {name}, got {record.get('error')!r}")
 
 
-def _contact_width(arm: dict[str, object], side: str, edge_m: float) -> float:
+def _checked_width(
+    arm: dict[str, object], side: str, edge_m: float, opened: bool
+) -> float:
     feedback = _record(arm.get("gripper_feedback"), f"{side} gripper_feedback")
     if feedback.get("ok") is not True:
         raise ValueError(
@@ -142,13 +154,14 @@ def _contact_width(arm: dict[str, object], side: str, edge_m: float) -> float:
         "gACT": 1,
         "gSTA": 3,
         "gGTO": 1,
-        "gOBJ": 2,
-        "contact": "closing",
+        "gOBJ": 3 if opened else 2,
+        "contact": None if opened else "closing",
     }
     for key, expected in required.items():
         observed = feedback.get(key)
         if (
-            not isinstance(observed, type(expected))
+            key not in feedback
+            or not isinstance(observed, type(expected))
             or isinstance(observed, bool)
             or observed != expected
         ):
@@ -157,7 +170,10 @@ def _contact_width(arm: dict[str, object], side: str, edge_m: float) -> float:
     if not isinstance(stroke, Real) or stroke != _STROKE_M:
         raise ValueError(f"Expected {side} 2F-85 stroke {_STROKE_M} m, got {stroke!r}")
     width = feedback.get("width_m")
-    if (
+    if opened:
+        if not isinstance(width, Real) or not 0.084 <= width <= _STROKE_M:
+            raise ValueError(f"Expected open right hand at 84–85 mm, got {width!r} m")
+    elif (
         not isinstance(width, Real)
         or not 0 < width <= _STROKE_M
         or abs(width - edge_m) > _WIDTH_TOLERANCE_M + 1e-12
@@ -173,12 +189,20 @@ def _contact_width(arm: dict[str, object], side: str, edge_m: float) -> float:
     return float(width)
 
 
-def read_grasp(state: dict[str, object], edge_m: float) -> Grasp:
+def read_grasp(
+    state: dict[str, object],
+    edge_m: float,
+    *,
+    right_open: bool = False,
+    left_hold: LeftHoldReference | None = None,
+) -> Grasp:
     """Validate one dual-arm get_robot_state sample and recover both pad poses.
 
     Args:
         state: External dual Franka RPC state with measured 2F-85 feedback.
         edge_m: Cube edge length in metres.
+        right_open: Require a fully open right hand for approach.
+        left_hold: Fixed left reference for the current cube rig.
 
     Returns:
         Grasp in right_base. The service already converts the left TCP pose.
@@ -199,7 +223,9 @@ def read_grasp(state: dict[str, object], edge_m: float) -> Grasp:
         arm = _record(state.get(f"{side}_arm"), f"{side}_arm")
         _check_controller(arm, side)
         report = _record(health.get(side), f"joint_health.{side}")
-        if report.get("status") != "ok":
+        if side == "left" and left_hold is not None:
+            left_hold.check(report, arm)
+        elif report.get("status") != "ok":
             raise ValueError(
                 f"Expected {side} joint_health ok, got {report.get('status')!r}"
             )
@@ -208,10 +234,11 @@ def read_grasp(state: dict[str, object], edge_m: float) -> Grasp:
             raise ValueError(
                 f"Expected {side} tcp_pose_frame right_base, got {frame!r}"
             )
-        base_from_ee = _pose_matrix(arm.get("tcp_pose"), f"{side} tcp_pose")
-        width = _contact_width(arm, side, edge_m)
-        base_from_pad = base_from_ee @ _ee_from_pad(width)
-        return se3_to_pose(base_from_pad, quat_order="xyzw"), width
+        width = _checked_width(arm, side, edge_m, side == "right" and right_open)
+        try:
+            return ee_to_pad(arm.get("tcp_pose"), width), width
+        except ValueError as exc:
+            raise ValueError(f"Invalid {side} tcp_pose: {exc}") from exc
 
     left, left_width = read_arm("left")
     right, width = read_arm("right")

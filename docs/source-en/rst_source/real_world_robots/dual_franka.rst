@@ -309,21 +309,93 @@ Use ``"U'"`` or ``"R'"`` to reverse the turn. The default cube edge length is 0.
 Both ``--cube-mode preview`` and ``--cube-mode execute`` require an existing ``native-pose-v2``
 dual FR3 service with Robotiq 2F-85 feedback. Set ``--env-endpoint`` to its local HTTP address
 (127.0.0.1 or localhost) and ``--robot-config`` to the deployed rig file.
-Pass the measured cube center in ``right_base`` coordinates with ``--cube-center-m X Y Z``
-and the edge length with ``--cube-edge-m``. Use meters for both.
+Set ``--cube-edge-m`` to the measured side length in metres. Keep the front face toward −X.
+Hold the lower left part from +Y with the left gripper closing along X. The left
+controller holds this pose during execution.
 
-Before preview or execution, orient the front face toward −X. Position the left gripper from +Y
-to hold the lower left part of the cube. Grip the selected layer with the right hand from +Z for U
-or −Y for R. Both horizontal grasps close along X.
+Without ``--cube-center-m``, the task uses the base and wrist RGB-D cameras. Configure
+aligned metric depth, camera serials, intrinsics and hand-eye calibration in the rig.
+The task uses the left pad to narrow the search, segments coloured tiles, then
+fits the cube in each usable view. White or occluded faces can reduce coverage.
+The default ``rpent`` estimator (``--cube-vision rgbd``) fits a box to depth and
+silhouette. For ``--cube-vision foundationpose``, install
+`FoundationPose <https://github.com/NVlabs/FoundationPose>`_ with its
+`pretrained weights <https://drive.google.com/drive/folders/1DFezOAD0oD1BblsXVxqDsl8fj0qzB82i>`_
+and set ``FOUNDATIONPOSE_DIR`` to the checkout. Set ``FOUNDATIONPOSE_PYTHON``
+to the CUDA environment's Python executable if you installed it separately.
 
-Preview checks the flange-to-tool transforms, joint velocities and grip feedback before planning.
-It sends no motion commands. During execution the left controller actively holds its pose.
+The workstation launcher uses FoundationPose for camera runs. Set ``CUBE_RIG`` to
+your calibrated rig file and ``CUBE_ENDPOINT`` to the local service. It expects
+``.venv-franka`` and defaults to a 55 mm cube. Override the size with ``CUBE_EDGE_M``.
+Both commands below are read-only and require no planner credentials.
+
+.. code-block:: bash
+
+   bash run_cube.sh locate
+   bash run_cube.sh preview U
+
+If the left arm holds the cube in a pose other than its reset pose, set
+``cube.left_hold_q_rad`` in the rig file to the seven joint angles measured
+in that pose (J1–J7, in radians). Set ``cube.max_hold_drift_rad`` to the maximum
+Euclidean distance in radians between the current and reference joint vectors.
+The reset target ``workspace.joint_reset_qpos`` stays unchanged.
+
+Task 528 checks this distance before each stage and after each motion step.
+The ``locate`` output shows the result in ``left_hold`` and the original RPC
+report in ``joint_health``.
+
+FoundationPose registers the first capture, then projects the last accepted
+pose into each current camera frame for tracking. A median rendered depth
+error above 4 mm triggers registration again. The estimator excludes views
+with fewer than 180 mask pixels or a depth error of 18 mm or more. It weights
+the remaining views by range, depth error and mask area, then removes centres
+35 mm or more from the highest-weight estimate. The Franka adapter also
+checks the fit against the depth surface and silhouette.
+
+Inspect the per-camera estimates, rejected views and blockers in ``locate``.
+Planning requires at least two views whose orientations agree within 5° after
+accounting for cube symmetry. With FoundationPose, each view must agree with
+the measured left grip within 5°. The planner checks both grips and the entire
+turn against each contributing pose and the fused pose. The right pad midpoint
+must stay within 8 mm of each estimated turn axis. The camera centre spread
+alone does not determine whether the grip fits.
+
+Use ``CUBE_VISION=rgbd bash run_cube.sh locate`` for the CPU fit. This backend
+requires centres within 4 mm of each other and orientations within 5° of the
+base axes. Each contributing calibration file reports its
+``calibration_status`` for diagnostics; it does not block motion.
+
+The planner uses the measured cube frame to check both grips. In ``locate``,
+``left_pad_offset_cube_m`` gives the left pad midpoint relative to the cube
+centre along the cube axes. For the right approach and turn, the planner
+limits the rotation from the nominal frame to 2° in total. The plan records
+the observed and applied rotations in ``cube_rotation_xyzw`` and
+``compensated_rotation_xyzw``. The outward normal in ``turn_axis_right_base``
+is the corrected local +Z for U or −Y for R.
+
+The launcher enables ``--cube-auto-grasp``. Start with the right hand fully open
+and clear of the cube. Preview checks both arms and plans the approach, closure
+and turn without sending commands. For execution, ``bash run_cube.sh execute U``
+uses the configured Claude planner and asks separately before approach,
+closure and turning. A failed check stops the run without releasing or resetting
+either arm. After each approval the task compares the new camera pose with both
+the initial and previous measurements, before limiting the correction. It stops
+if either difference exceeds 2 mm or 0.025 rad. It checks the approved approach
+endpoint again before closing and plans all 18 turn steps from the last capture
+and measured grip. It checks arm and gripper feedback at each step without
+updating the axis during the turn. Inspect the actual turn before reporting success.
+
+For a pre-gripped turn, omit ``--cube-auto-grasp`` from the ``rpent`` command.
+Grip the top layer from +Z for U or the right layer from −Y for R. You can
+supply a measured centre in metres in ``right_base`` with ``--cube-center-m X Y Z``
+instead of using the cameras. This mode assumes the cube axes align with the
+base axes and applies no visual correction.
 
 .. warning::
 
-   Check calibration, limits and clearance along the entire path. The task does not detect collisions,
-   reset the robot, grasp or regrasp the cube, or solve it. The operator must confirm locally before
-   motion and judge the result afterward.
+   Verify calibration, limits, emergency stop and clearance along the entire
+   path before motion. The task does not check full-arm collisions or solve
+   the cube. Keep the workspace clear and supervise each stage.
 
 .. _dual-franka-vla:
 

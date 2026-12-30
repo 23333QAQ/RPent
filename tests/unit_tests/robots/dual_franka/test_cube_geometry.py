@@ -18,10 +18,11 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from robots.dual_franka.cube_geometry import plan_turn
+from robots.dual_franka.cube_geometry import check_left_pad, plan_turn
 
 _CENTER = np.array([0.41, -0.26, 0.18])
 _EDGE = 0.06
+_TILT = Rotation.from_euler("xyz", [2, -2, 2.5], degrees=True)
 _QUAT = Rotation.from_euler("x", 61, degrees=True).as_quat()
 _START = np.r_[_CENTER + [0, 0, 0.02], _QUAT]
 
@@ -58,15 +59,46 @@ def test_turn_about_cube_axis(
     np.testing.assert_allclose(poses[-1, :3], pivot + 0.002 * np.array(front_after))
 
 
+@pytest.mark.parametrize("move", ["U", "U'", "R", "R'"])
+def test_tilt_rotates_the_whole_arc_about_the_cube_center(move: str) -> None:
+    # Each starting radius is 3.9 mm in the cube frame but over 4 mm in right_base.
+    offset = [-0.0039, 0, 0.02] if move[0] == "U" else [0.0039, -0.02, 0]
+    reference = np.asarray(
+        plan_turn(move, np.r_[_CENTER + offset, _QUAT], _CENTER, _EDGE)
+    )
+    start = np.r_[
+        _CENTER + _TILT.apply(offset), (_TILT * Rotation.from_quat(_QUAT)).as_quat()
+    ]
+    poses = np.asarray(plan_turn(move, start, _CENTER, _EDGE, cube_rotation=_TILT))
+    np.testing.assert_allclose(
+        poses[:, :3],
+        _CENTER + _TILT.apply(reference[:, :3] - _CENTER),
+        atol=1e-12,
+        rtol=0,
+    )
+    expected = _TILT * Rotation.from_quat(reference[:, 3:])
+    error = expected.inv() * Rotation.from_quat(poses[:, 3:])
+    np.testing.assert_allclose(error.magnitude(), 0, atol=1e-12)
+
+
+@pytest.mark.parametrize(("x_m", "yaw_deg"), [(0.0085, 0), (0, -6)])
+def test_left_pad_limits_apply_in_cube_frame(x_m: float, yaw_deg: int) -> None:
+    axes = _TILT * Rotation.from_euler("ZX", [yaw_deg, 90], degrees=True)
+    pad = np.r_[_CENTER + _TILT.apply([x_m, 0.025, 0]), axes.as_quat()]
+    check_left_pad(pad, _CENTER, _EDGE)
+    with pytest.raises(ValueError, match="stationary"):
+        check_left_pad(pad, _CENTER, _EDGE, cube_rotation=_TILT)
+
+
 @pytest.mark.parametrize("edge", [0.045, 0.065])
 def test_centered_turn_preserves_position(edge: float) -> None:
     poses = np.asarray(plan_turn("U", _START, _CENTER, edge))
     np.testing.assert_allclose(poses[:, :3], np.tile(_START[:3], (18, 1)))
 
 
-def test_four_mm_radial_limit() -> None:
+def test_eight_mm_radial_limit() -> None:
     start = _START.copy()
-    start[0] += 0.004
+    start[0] += 0.008
     assert len(plan_turn("U", start, _CENTER, _EDGE)) == 18
     start[0] += 0.000001
     with pytest.raises(ValueError, match="turn axis"):

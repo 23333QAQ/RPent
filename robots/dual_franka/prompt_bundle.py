@@ -30,11 +30,11 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> PromptNode:
     values = variables or {}
     if "cube_move" in values:
         return {
-            "ROLE": "Run one preselected cube turn. Never change the grip or reset the arms.",
+            "ROLE": "Run one preselected cube turn. Keep the left grip fixed. Never reset the arms.",
             "WORKFLOW": (
                 "Read view_env_state and check the selected move with compile_moves. "
                 "Call {{cube_tool}} once. Offline uses synthetic poses. Preview plans from feedback. "
-                "Only execute can move the right arm, after the operator approves. "
+                "Only execute can move the right arm. The operator separately approves any configured approach, closure and turn. "
                 "On any error stop and finish with failure. Never retry or infer a solved cube."
             ),
         }

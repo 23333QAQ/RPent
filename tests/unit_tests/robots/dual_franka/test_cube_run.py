@@ -189,7 +189,7 @@ class _Peer:
             }
         assert method == "env.move_pose"
         assert kwargs["arm"] == "right"
-        assert 0 < kwargs["pos_tolerance_m"] <= 0.002
+        assert 0 < kwargs["pos_tolerance_m"] <= 0.005
         assert 0 < kwargs["rot_tolerance_rad"] < np.deg2rad(5)
         if self.fault == "timeout":
             raise TimeoutError("lost reply")
@@ -197,6 +197,10 @@ class _Peer:
             self.state["right_arm"]["tcp_pose"] = kwargs["target_pose_xyzw"]
         if self.fault == "drift":
             self.state["left_arm"]["tcp_pose"][0] += 0.006
+        if self.fault == "hold_drift":
+            left = _left_report(offset=0.03)
+            self.state["joint_health"]["left"] = left
+            self.state["left_arm"]["arm_joint_position"] = left["q"]
         if self.fault == "released":
             self.state["right_arm"]["gripper_feedback"]["gOBJ"] = 3
         return {
@@ -258,6 +262,177 @@ def rig(tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def _left_report(offset=0.0):
+    q = [-0.13442 + offset, 0.41336, 0.04741, -2.31154, -1.64922, 1.56006, 1.11488]
+    reset = [0.0681, 0.1548, -0.0377, -2.1714, -0.0263, 2.3060, -1.4592]
+    drift = np.subtract(q, reset)
+    norm = float(np.linalg.norm(drift))
+    return {
+        "status": "critical",
+        "reasons": [f"drift_l2={norm:.4g}"],
+        "q": q,
+        "nominal_q": reset,
+        "drift_l2": round(norm, 5),
+        "drift_from_nominal": drift.round(5).tolist(),
+        "max_abs_drift": 2.57408,
+        "min_joint_margin": 0.76546,
+        "worst_margin_joint": 4,
+        "condition_number": 8.2504,
+        "sigma_min": 0.22516,
+        "native": {
+            "robot_mode": "RobotMode.Idle",
+            "has_errors": False,
+            "current_errors": [],
+            "last_motion_errors": [],
+            "joint_contact": False,
+            "cartesian_contact": False,
+            "joint_collision": False,
+            "cartesian_collision": False,
+        },
+    }
+
+
+@pytest.fixture
+def holding_rig(rig):
+    peer, args = rig
+    left = _left_report()
+    peer.state["joint_health"]["left"] = left
+    peer.state["left_arm"]["arm_joint_position"] = np.asarray(left["q"])
+    peer.state["left_arm"]["arm_joint_velocity"] = np.zeros(7)
+    path = Path(args.robot_config)
+    config = json.loads(path.read_text())
+    config["workspace"]["joint_reset_qpos"] = [
+        left["nominal_q"],
+        [-0.0973, 0.1881, 0.0126, -2.1071, 0.0018, 2.3003, 1.5573],
+    ]
+    config["joint_health"]["thresholds"] = {
+        "left": {
+            "warning_drift_l2": 2.4,
+            "critical_drift_l2": 3.1,
+            "warning_q1": 1.7,
+            "critical_q1": 2.1,
+            "warning_q3": -1.6,
+            "critical_q3": -2.1,
+            "warning_condition_number": 75.0,
+            "critical_condition_number": 100.0,
+            "warning_sigma_min": 0.03,
+            "critical_sigma_min": 0.02,
+            "warning_min_joint_margin": 0.45,
+            "critical_min_joint_margin": 0.25,
+        }
+    }
+    config["cube"] = {"left_hold_q_rad": left["q"], "max_hold_drift_rad": 0.02}
+    path.write_text(json.dumps(config))
+    return peer, args
+
+
+@pytest.mark.parametrize("mode", ["preview", "execute"])
+def test_hold_reference_is_scoped_to_configured_runs(holding_rig, mode):
+    peer, args = holding_rig
+    args.cube_mode = mode
+    path = Path(args.robot_config)
+    original = path.read_text()
+    run = CubeRun.from_args(args)
+    answers = iter(["TURN U", "success"])
+    run.attempt(lambda _: next(answers), lambda: None)
+    assert run.status == ("previewed" if mode == "preview" else "operator_verified")
+    assert peer.calls.count("env.move_pose") == (0 if mode == "preview" else 18)
+    assert peer.state["joint_health"]["left"] == _left_report()
+    assert path.read_text() == original
+
+    config = json.loads(original)
+    del config["cube"]
+    path.write_text(json.dumps(config))
+    peer.calls.clear()
+    with pytest.raises(ValueError, match="left joint_health"):
+        CubeRun.from_args(args).attempt(lambda _: "TURN U", lambda: None)
+    assert "env.move_pose" not in peer.calls
+
+
+@pytest.mark.parametrize(
+    "fault", ["contact", "previous", "sigma", "margin", "extra", "right", "hold_drift"]
+)
+def test_hold_reference_preserves_other_stops(holding_rig, fault):
+    peer, args = holding_rig
+    health = peer.state["joint_health"]
+    left = health["left"]
+    if fault == "contact":
+        left["native"]["joint_contact"] = True
+    elif fault == "previous":
+        left["native"]["last_motion_errors"] = ["joint_reflex"]
+    elif fault == "sigma":
+        left["sigma_min"] = 0.025
+    elif fault == "margin":
+        left["min_joint_margin"] = 0.35
+    elif fault == "extra":
+        left["reasons"].append("controller_error")
+    elif fault == "right":
+        health["right"] = {"status": "critical", "reasons": ["drift_l2=3.2"]}
+    else:
+        peer.fault = fault
+    run = CubeRun.from_args(args)
+    with pytest.raises(ValueError):
+        run.attempt(lambda _: "TURN U", lambda: None)
+    assert run.status == "stopped" and run.verified_steps == 0
+    assert peer.calls.count("env.move_pose") == (1 if fault == "hold_drift" else 0)
+
+
+def test_rlinf_holder_requires_stationary_consistent_joint_data(holding_rig):
+    peer, args = holding_rig
+    args.cube_mode = "preview"
+    report = peer.state["joint_health"]["left"]
+    report["native"].update(robot_mode=None, has_errors=None)
+    run = CubeRun.from_args(args)
+    run.attempt(lambda _: None, lambda: None)
+    assert run.status == "previewed"
+    arm = peer.state["left_arm"]
+    arm["arm_joint_velocity"][3] = 0.02
+    with pytest.raises(ValueError, match="stationary left"):
+        CubeRun.from_args(args).attempt(lambda _: None, lambda: None)
+    arm["arm_joint_velocity"][3] = 0
+    arm["arm_joint_position"][0] += 0.001
+    with pytest.raises(ValueError, match="disagrees"):
+        CubeRun.from_args(args).attempt(lambda _: None, lambda: None)
+    assert "env.move_pose" not in peer.calls
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("robot_mode", "RobotMode.Reflex"),
+        ("has_errors", True),
+        ("current_errors", ["joint_reflex"]),
+        ("cartesian_collision", True),
+    ],
+)
+def test_hold_reference_does_not_clear_native_faults(holding_rig, field, value):
+    peer, args = holding_rig
+    peer.state["joint_health"]["left"]["native"][field] = value
+    with pytest.raises(ValueError):
+        CubeRun.from_args(args).attempt(lambda _: "TURN U", lambda: None)
+    assert "env.move_pose" not in peer.calls
+
+
+def test_hold_reference_keeps_fci_fault_as_a_hard_stop(holding_rig):
+    peer, args = holding_rig
+    peer.meta["controller_fault"] = "left: FCI state read failed: Net Exception"
+    run = CubeRun.from_args(args)
+    with pytest.raises(ValueError, match="FCI state read failed"):
+        run.attempt(lambda _: "TURN U", lambda: None)
+    assert peer.calls == ["env.get_env_meta"]
+
+
+def test_malformed_hold_reference_rejected_before_connection(holding_rig):
+    peer, args = holding_rig
+    path = Path(args.robot_config)
+    config = json.loads(path.read_text())
+    config["cube"]["left_hold_q_rad"].pop()
+    path.write_text(json.dumps(config))
+    with pytest.raises(ValueError):
+        CubeRun.from_args(args)
+    assert not peer.calls
 
 
 def test_preview_does_not_issue_actions(rig, tmp_path):
@@ -362,3 +537,20 @@ def test_cancellation_before_second_waypoint(rig):
         run.attempt(lambda _: "TURN U", cancel)
     assert run.status == "stopped"
     assert peer.calls.count("env.move_pose") == 1
+
+
+def test_camera_options_only_in_camera_runs(rig):
+    _, args = rig
+    args.cube_auto_grasp = True
+    with pytest.raises(ValueError, match="Camera options"):
+        CubeRun.from_args(args)
+    args.cube_center_m = None
+    args.cube_vision = "foundationpose"
+    run = CubeRun.from_args(args)
+    assert run.center_m is None and run.auto_grasp and run.vision == "foundationpose"
+    with pytest.raises(ValueError, match="Camera options"):
+        CubeRun.from_args(_args("--cube-auto-grasp"))
+    with pytest.raises(ValueError, match="528"):
+        robot_spec.get_robot_spec().parse_config(
+            _args("--cube-vision", "rgbd", task="0")
+        )

@@ -107,6 +107,14 @@ class DualFrankaEnvClient(FrankaEnvClient):
         self._remember_states(result.get("states"))
         return result
 
+    def set_gripper_width(self, arm: str, *, width_m: float) -> dict[str, Any]:
+        """Request one bounded jaw gap in metres on the selected Robotiq hand."""
+        return self._client.call(
+            "env.set_gripper_width",
+            kwargs={"arm": arm, "width_m": width_m},
+            timeout_s=_MOTION_TIMEOUT_S,
+        )
+
     def set_gripper(self, arm: str, *, open: bool) -> dict[str, Any]:
         result = self._client.call(
             "env.set_gripper",

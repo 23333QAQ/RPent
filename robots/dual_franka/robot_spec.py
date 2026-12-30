@@ -241,7 +241,18 @@ def _add_cli_args(parser: argparse.ArgumentParser, use_dashboard: bool) -> None:
             nargs=3,
             type=float,
             metavar=("X", "Y", "Z"),
-            help="Measured cube centre in right_base metres.",
+            help="Measured centre in right_base metres. Omit to use calibrated RGB-D.",
+        )
+        group.add_argument(
+            "--cube-vision",
+            choices=("rgbd", "foundationpose"),
+            help="Estimator for a left-held cube (default: rgbd).",
+        )
+        group.add_argument(
+            "--cube-auto-grasp",
+            action="store_true",
+            default=None,
+            help="Plan an open right hand approach and grip before the turn. Requires camera localization.",
         )
         group.add_argument(
             "--cube-edge-m",

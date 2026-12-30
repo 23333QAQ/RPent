@@ -82,6 +82,13 @@ class CubeToolkit(Toolkit):
             "status": self.run.status,
             "planned_steps": len(self.run.plan.get("right_ee_targets_xyzw", [])),
             "verified_motion_steps": self.run.verified_steps,
+            "auto_grasp": self.run.auto_grasp,
+            "planned_approach_steps": len(
+                self.run.plan.get("right_approach_ee_xyzw", [])
+            ),
+            "verified_approach_steps": self.run.approach_steps,
+            "center_m": self.run.center_m,
+            "vision": self.run.vision,
             "terminated": self.solved(),
         }
 
